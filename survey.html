@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="author" content="Zul Suriya">
+  <title>Complete Survey - InsightHub</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📊</text></svg>">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="survey-container" id="surveyContainer">
+    <div class="loading-screen" style="min-height:80vh">
+      <div class="loading-content">
+        <div class="spinner"></div>
+        <p class="loading-text">Loading survey...</p>
+      </div>
+    </div>
+  </div>
+  <script src="js/database.js"></script>
+  <script>
+    class SurveyPage {
+      constructor() { this.surveyId = null; this.survey = null; this.questions = []; }
+
+      async init() {
+        const params = new URLSearchParams(window.location.search);
+        this.surveyId = parseInt(params.get('survey'));
+        if (!this.surveyId) { this.showError('No survey specified. Please use a valid survey link.'); return; }
+
+        const dbReady = await db.init();
+        if (!dbReady) { this.showError('Could not connect to database. Please refresh.'); return; }
+        this.loadSurvey();
+      }
+
+      async loadSurvey() {
+        try {
+          this.survey = await db.getSurvey(this.surveyId);
+          if (!this.survey) { this.showError('Survey not found. Please check your link.'); return; }
+          this.questions = await db.getSurveyQuestions(this.surveyId);
+          if (!this.questions.length) { this.showError('This survey has no questions yet.'); return; }
+          this.renderSurvey();
+        } catch (e) { this.showError('Error loading survey: ' + e.message); }
+      }
+
+      async renderSurvey() {
+        const employees = await db.getEmployees();
+        const container = document.getElementById('surveyContainer');
+        container.innerHTML = `
+          <div class="survey-header">
+            <div style="font-size:3rem;margin-bottom:1rem">📋</div>
+            <h1 class="survey-title">${this.esc(this.survey.title)}</h1>
+            <p class="survey-description">${this.esc(this.survey.description || '')}</p>
+          </div>
+          <form id="surveyForm">
+            <div class="card mb-lg">
+              <div class="form-group">
+                <label class="form-label">Select Your Name *</label>
+                <select class="form-select" name="employee_id" required id="empSelect">
+                  <option value="">Choose your name...</option>
+                  ${employees.map(e => `<option value="${e.id}">${this.esc(e.name)} - ${this.esc(e.job_title)}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+            <div id="qSection" style="display:none">
+              ${this.questions.map((q, i) => this.renderQ(q, i)).join('')}
+              <div class="card" style="background:linear-gradient(135deg,var(--primary),var(--accent));color:white;text-align:center">
+                <p style="margin-bottom:1rem;opacity:.9">Ready to submit?</p>
+                <button type="submit" class="btn" style="background:white;color:var(--primary);font-weight:600;padding:.75rem 2rem">Submit Survey</button>
+              </div>
+            </div>
+          </form>`;
+
+        document.getElementById('empSelect').addEventListener('change', async (e) => {
+          if (e.target.value) {
+            const done = await db.hasCompletedSurvey(this.surveyId, parseInt(e.target.value));
+            if (done) { alert('You have already completed this survey. Thank you!'); e.target.value=''; return; }
+            document.getElementById('qSection').style.display = 'block';
+            document.getElementById('qSection').scrollIntoView({behavior:'smooth'});
+          } else { document.getElementById('qSection').style.display='none'; }
+        });
+
+        document.getElementById('surveyForm').addEventListener('submit', (e) => { e.preventDefault(); this.submit(); });
+      }
+
+      renderQ(q, idx) {
+        let input = '';
+        if (q.question_type === 'scale') {
+          input = `<div class="scale-input">${Array.from({length:10},(_,i)=>i+1).map(n=>`<div class="scale-option"><input type="radio" id="q${q.id}_${n}" name="q_${q.id}" value="${n}" required><label for="q${q.id}_${n}">${n}</label></div>`).join('')}</div>`;
+        } else if (q.question_type === 'yes-no') {
+          input = `<div class="yes-no-input"><div class="yes-no-option"><input type="radio" id="q${q.id}_y" name="q_${q.id}" value="yes" required><label for="q${q.id}_y">Yes</label></div><div class="yes-no-option"><input type="radio" id="q${q.id}_n" name="q_${q.id}" value="no" required><label for="q${q.id}_n">No</label></div></div>`;
+        } else {
+          input = `<textarea class="form-textarea" name="q_${q.id}" required placeholder="Your response..."></textarea>`;
+        }
+        return `<div class="question-card"><div class="question-number">Question ${idx+1}</div><div class="question-text">${this.esc(q.question_text)}</div>${input}</div>`;
+      }
+
+      async submit() {
+        const fd = new FormData(document.getElementById('surveyForm'));
+        const empId = fd.get('employee_id');
+        if (!empId) { alert('Please select your name.'); return; }
+        const responses = this.questions.map(q => ({ question_id: q.id, value: fd.get(`q_${q.id}`) }));
+        try {
+          await db.submitSurveyResponse(this.surveyId, parseInt(empId), responses);
+          document.getElementById('surveyContainer').innerHTML = `
+            <div class="survey-header" style="min-height:80vh;display:flex;flex-direction:column;justify-content:center">
+              <div style="font-size:5rem;margin-bottom:2rem">✅</div>
+              <h1 class="survey-title" style="color:var(--success)">Thank You!</h1>
+              <p class="survey-description">Your responses have been submitted successfully.</p>
+            </div>`;
+        } catch (e) { alert('Failed to submit: ' + e.message); }
+      }
+
+      showError(msg) {
+        document.getElementById('surveyContainer').innerHTML = `
+          <div class="survey-header" style="min-height:80vh;display:flex;flex-direction:column;justify-content:center">
+            <div style="font-size:5rem;margin-bottom:2rem">⚠️</div>
+            <h1 class="survey-title" style="color:var(--danger)">Error</h1>
+            <p class="survey-description">${this.esc(msg)}</p>
+          </div>`;
+      }
+
+      esc(t) { if(!t)return''; const d=document.createElement('div'); d.textContent=String(t); return d.innerHTML; }
+    }
+
+    const surveyPage = new SurveyPage();
+    document.addEventListener('DOMContentLoaded', () => surveyPage.init());
+  </script>
+</body>
+</html>
